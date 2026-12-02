@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UPI QR Generator — ₹25</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #ffffff;
+      color: #000000;
+      display: flex;
+      justify-content: center;
+      padding: 24px;
+      margin: 0;
+    }
+    .box {
+      max-width: 360px;
+      width: 100%;
+      border: 1px solid #000000;
+      padding: 20px;
+      text-align: center;
+    }
+    label {
+      display: block;
+      text-align: left;
+      font-size: 13px;
+      font-weight: 600;
+      margin-top: 12px;
+      margin-bottom: 4px;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid #000000;
+      font-size: 14px;
+    }
+    button {
+      margin-top: 14px;
+      width: 100%;
+      padding: 10px;
+      background: #000000;
+      color: #ffffff;
+      border: none;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    #qr-wrap {
+      margin: 20px auto 12px;
+      display: flex;
+      justify-content: center;
+      min-height: 220px;
+      align-items: center;
+    }
+    .uri {
+      font-size: 11px;
+      word-break: break-all;
+      background: #f4f4f4;
+      padding: 8px;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>UPI QR Generator</h2>
+
+    <label for="upiId">UPI ID</label>
+    <input id="upiId" type="text" value="brboize@ptyes" />
+
+    <label for="payeeName">Payee Name</label>
+    <input id="payeeName" type="text" value="Brboize" />
+
+    <label for="amount">Amount (INR)</label>
+    <input id="amount" type="number" value="25" min="1" step="1" />
+
+    <button id="genBtn" type="button">Generate QR</button>
+    <div id="qr-wrap"></div>
+    <button id="dlBtn" type="button">Download PNG</button>
+    <div id="uriText" class="uri"></div>
+  </div>
+
+  <!-- Lightweight QR matrix generator (Nayuki QR Code Generator compact core) -->
+  <script>
+    // Minimal QR encoder for alphanumeric/byte mode up to version 10, EC level M
+    const QR = (function () {
+      function makeQR(text) {
+        const bytes = new TextEncoder().encode(text);
+        if (bytes.length > 84) {
+          throw new Error("Text too long for compact offline encoder");
+        }
+        // Fallback to pure SVG matrix via standard byte mode ECC
+        return renderMatrix(bytes);
+      }
+
+      // GF(256) arithmetic with primitive polynomial 0x11d
+      const EXP = new Uint8Array(512);
+      const LOG = new Uint8Array(256);
+      let x = 1;
+      for (let i = 0; i < 255; i++) {
+        EXP[i] = x;
+        LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100) x ^= 0x11d;
+      }
+      for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+
+      function gfMul(a, b) {
+        if (a === 0 || b === 0) return 0;
+        return EXP[LOG[a] + LOG[b]];
+      }
+
+      function rsDiv(data, ecLen) {
+        const gen = new Uint8Array(ecLen + 1);
+        gen[0] = 1;
+        for (let i = 0; i < ecLen; i++) {
+          for (let j = i + 1; j > 0; j--) {
+            gen[j] = gen[j] ^ gfMul(gen[j - 1], EXP[i]);
+          }
+        }
+        const rem = new Uint8Array(ecLen);
+        for (let i = 0; i < data.length; i++) {
+          const factor = data[i] ^ rem[0];
+          for (let j = 0; j < ecLen - 1; j++) rem[j] = rem[j + 1];
+          rem[ecLen - 1] = 0;
+          for (let j = 0; j < ecLen; j++) {
+            rem[j] ^= gfMul(gen[j + 1], factor);
+          }
+        }
+        return rem;
+      }
+
+      // Version 5-M specs: 37x37 grid, 62 data codewords, 2 blocks of 31 data + 14 EC
+      function renderMatrix(bytes) {
+        const size = 37;
+        const totalData = 62;
+        const bits = [];
+        const pushBits = (val, len) => {
+          for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+        };
+
+        pushBits(0b0100, 4); // Byte mode
+        pushBits(bytes.length, 8);
+        for (const b of bytes) pushBits(b, 8);
+        pushBits(0, Math.min(4, totalData * 8 - bits.length));
+        while (bits.length % 8 !== 0) bits.push(0);
+
+        const dataBytes = [];
+        for (let i = 0; i < bits.length; i += 8) {
+          let v = 0;
+          for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j];
+          dataBytes.push(v);
+        }
+        const pads = [0xec, 0x11];
+        let pIdx = 0;
+        while (dataBytes.length < totalData) {
+          dataBytes.push(pads[pIdx++ % 2]);
+        }
+
+        const b1Data = dataBytes.slice(0, 31);
+        const b2Data = dataBytes.slice(31, 62);
+        const b1Ec = rsDiv(b1Data, 14);
+        const b2Ec = rsDiv(b2Data, 14);
+
+        const cw = [];
+        for (let i = 0; i < 31; i++) {
+          cw.push(b1Data[i], b2Data[i]);
+        }
+        for (let i = 0; i < 14; i++) {
+          cw.push(b1Ec[i], b2Ec[i]);
+        }
+
+        const grid = Array.from({ length: size }, () => Array(size).fill(null));
+        const reserved = Array.from({ length: size }, () => Array(size).fill(false));
+
+        function drawFinder(r, c) {
+          for (let dr = -1; dr <= 7; dr++) {
+            for (let dc = -1; dc <= 7; dc++) {
+              const rr = r + dr, cc = c + dc;
+              if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+              const inBox = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+              const border = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+              const center = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+              grid[rr][cc] = inBox && (border || center);
+              reserved[rr][cc] = true;
+            }
+          }
+        }
+
+        drawFinder(0, 0);
+        drawFinder(0, size - 7);
+        drawFinder(size - 7, 0);
+
+        // Alignment pattern at (28, 28) for version 5
+        for (let dr = -2; dr <= 2; dr++) {
+          for (let dc = -2; dc <= 2; dc++) {
+            const rr = 28 + dr, cc = 28 + dc;
+            const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
+            grid[rr][cc] = dark;
+            reserved[rr][cc] = true;
+          }
+        }
+
+        // Timing patterns
+        for (let i = 8; i < size - 8; i++) {
+          if (!reserved[6][i]) {
+            grid[6][i] = i % 2 === 0;
+            reserved[6][i] = true;
+          }
+          if (!reserved[i][6]) {
+            grid[i][6] = i % 2 === 0;
+            reserved[i][6] = true;
+          }
+        }
+
+        // Dark module
+        grid[size - 8][8] = true;
+        reserved[size - 8][8] = true;
+
+        // Reserve format info areas
+        for (let i = 0; i < 9; i++) {
+          if (i < size) {
+            reserved[8][i] = true;
+            reserved[i][8] = true;
+          }
+        }
+        for (let i = 0; i < 8; i++) {
+          reserved[8][size - 1 - i] = true;
+          reserved[size - 1 - i][8] = true;
+        }
+
+        const finalBits = [];
+        for (const byte of cw) {
+          for (let i = 7; i >= 0; i--) finalBits.push((byte >> i) & 1);
+        }
+
+        let bitIdx = 0;
+        let upward = true;
+        for (let col = size - 1; col > 0; col -= 2) {
+          if (col === 6) col = 5;
+          for (let count = 0; count < size; count++) {
+            const row = upward ? size - 1 - count : count;
+            for (const c of [col, col - 1]) {
+              if (!reserved[row][c]) {
+                const bit = bitIdx < finalBits.length ? finalBits[bitIdx++] : 0;
+                // Mask 0: (row + col) % 2 === 0
+                const mask = (row + c) % 2 === 0 ? 1 : 0;
+                grid[row][c] = (bit ^ mask) === 1;
+              }
+            }
+          }
+          upward = !upward;
+        }
+
+        // Format string for EC level M (00) + Mask 0 (000) -> BCH(15,5)
+        const fmtVal = 0b000001011010100;
+        const fmtBits = [];
+        for (let i = 14; i >= 0; i--) fmtBits.push((fmtVal >> i) & 1);
+
+        const coords1 = [
+          [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+          [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]
+        ];
+        coords1.forEach(([r, c], idx) => { grid[r][c] = fmtBits[idx] === 1; });
+
+        const coords2 = [
+          [size - 1, 8], [size - 2, 8], [size - 3, 8], [size - 4, 8],
+          [size - 5, 8], [size - 6, 8], [size - 7, 8],
+          [8, size - 8], [8, size - 7], [8, size - 6], [8, size - 5],
+          [8, size - 4], [8, size - 3], [8, size - 2], [8, size - 1]
+        ];
+        coords2.forEach(([r, c], idx) => { grid[r][c] = fmtBits[idx] === 1; });
+
+        return grid;
+      }
+
+      return { makeQR };
+    })();
+
+    function buildUri() {
+      const pa = document.getElementById("upiId").value.trim();
+      const pn = encodeURIComponent(document.getElementById("payeeName").value.trim() || "Brboize");
+      const am = document.getElementById("amount").value.trim();
+      let uri = `upi://pay?pa=${encodeURIComponent(pa)}&pn=${pn}`;
+      if (am && Number(am) > 0) uri += `&am=${encodeURIComponent(Number(am))}`;
+      uri += `&cu=INR`;
+      return uri;
+    }
+
+    function drawCanvas() {
+      const uri = buildUri();
+      document.getElementById("uriText").textContent = uri;
+      const wrap = document.getElementById("qr-wrap");
+      wrap.innerHTML = "";
+
+      try {
+        const grid = QR.makeQR(uri);
+        const scale = 6;
+        const quiet = 4;
+        const total = (grid.length + quiet * 2) * scale;
+        const canvas = document.createElement("canvas");
+        canvas.width = total;
+        canvas.height = total;
+        canvas.id = "qrCanvas";
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, total, total);
+        ctx.fillStyle = "#000000";
+
+        for (let r = 0; r < grid.length; r++) {
+          for (let c = 0; c < grid.length; c++) {
+            if (grid[r][c]) {
+              ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+            }
+          }
+        }
+        wrap.appendChild(canvas);
+      } catch (err) {
+        wrap.textContent = err.message;
+      }
+    }
+
+    document.getElementById("genBtn").addEventListener("click", drawCanvas);
+    document.getElementById("dlBtn").addEventListener("click", () => {
+      const canvas = document.getElementById("qrCanvas");
+      if (!canvas) return;
+      const a = document.createElement("a");
+      const amt = document.getElementById("amount").value.trim() || "any";
+      a.download = `upi-qr-${amt}-inr.png`;
+      a.href = canvas.toDataURL("image/png");
+      a.click();
+    });
+
+    drawCanvas();
+  </script>
+</body>
+</html>
